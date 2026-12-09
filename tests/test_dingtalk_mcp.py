@@ -19,6 +19,7 @@ from dingtalk_mcp.decrypt import (
     _wal_cksum,
     decrypt_db_file,
     decrypt_dingtalk_with_report,
+    find_v3_uid_from_logs,
     generate_key,
 )
 
@@ -259,6 +260,67 @@ class TestDingTalkMessageContentParser(unittest.TestCase):
         })
         res = parse_message_content(raw_json, content_type=1200)
         self.assertIn("发布通知", res["text"])
+
+
+class TestDingTalkV3UidDetection(unittest.TestCase):
+    def setUp(self):
+        self.root_dir = tempfile.mkdtemp(prefix="test_dt_v3_uid_")
+        self.data_dir = os.path.join(self.root_dir, "0123456789abcdef0123_v3")
+        self.salt = "00112233445566778899aabbccddeeff"
+        self.real_uid = "1029384756"
+        self._write_encrypted_v3_page()
+
+    def tearDown(self):
+        shutil.rmtree(self.root_dir, ignore_errors=True)
+
+    def _write_encrypted_v3_page(self):
+        dbfiles_dir = os.path.join(self.data_dir, "DBFiles")
+        os.makedirs(dbfiles_dir, exist_ok=True)
+        key = generate_key(self.real_uid, version=3, salt_hex=self.salt)
+        cipher = AES.new(key, AES.MODE_ECB)
+        plain_page = b"SQLite format 3\x00" + b"\x00" * (_AES_PAGE_SIZE - 16)
+        enc_page = bytearray()
+        for i in range(0, _AES_PAGE_SIZE, 16):
+            enc_page.extend(cipher.encrypt(plain_page[i : i + 16]))
+        with open(os.path.join(dbfiles_dir, "dingtalk.db"), "wb") as f:
+            f.write(enc_page)
+
+    def test_find_uid_from_date_rotated_log(self):
+        log_dir = os.path.join(self.root_dir, "log")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "gaea.log.2026-12-07"), "w", encoding="utf-8") as f:
+            f.write("INFO reg update,real_uid=999999999@dingding\n")
+            f.write(f"INFO reg update,real_uid={self.real_uid}@dingding,unit=HZ\n")
+
+        detected = find_v3_uid_from_logs(self.data_dir, self.salt)
+        self.assertEqual(detected, self.real_uid)
+
+    def test_find_uid_from_gray_sdk_user_db_name(self):
+        log_dir = os.path.join(self.root_dir, "log")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "gray_sdk.log.2026-12-09"), "w", encoding="utf-8") as f:
+            f.write(f"INFO db_name=user_db_{self.real_uid}.db [common_config_service.cc]\n")
+
+        detected = find_v3_uid_from_logs(self.data_dir, self.salt)
+        self.assertEqual(detected, self.real_uid)
+
+    def test_find_uid_from_updaterlogs(self):
+        updater_dir = os.path.join(self.root_dir, "updaterlogs")
+        os.makedirs(updater_dir, exist_ok=True)
+        with open(os.path.join(updater_dir, "2026-11-25.txt"), "w", encoding="utf-8") as f:
+            f.write(f"--enable_xcdn --uid={self.real_uid} --client_version=9.0.5-Release\n")
+
+        detected = find_v3_uid_from_logs(self.data_dir, self.salt)
+        self.assertEqual(detected, self.real_uid)
+
+    def test_skips_compressed_rotated_logs(self):
+        log_dir = os.path.join(self.root_dir, "log")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "gaea.log.2026-12-07.gz"), "w", encoding="utf-8") as f:
+            f.write(f"INFO real_uid={self.real_uid}@dingding\n")
+
+        detected = find_v3_uid_from_logs(self.data_dir, self.salt)
+        self.assertIsNone(detected)
 
 
 if __name__ == "__main__":

@@ -134,12 +134,14 @@ def find_v3_uid_from_logs(data_dir: str, salt: Optional[str]) -> Optional[str]:
         os.path.join(parent_dir, "log"),
         os.path.join(data_dir, "log"),
         os.path.join(parent_dir, "holmeslogs"),
+        os.path.join(parent_dir, "updaterlogs"),
     ]
 
     candidates: Set[str] = set()
     uid_patterns = [
         re.compile(r'(?:real_uid|myOpenId|uid|userId|openId)[\"\'\s:=]+([0-9]{6,12})', re.IGNORECASE),
         re.compile(r'success\s+uid:([0-9]{6,12})', re.IGNORECASE),
+        re.compile(r'user_db_([0-9]{6,12})\.db', re.IGNORECASE),
     ]
 
     for log_dir in possible_log_dirs:
@@ -148,7 +150,12 @@ def find_v3_uid_from_logs(data_dir: str, salt: Optional[str]) -> Optional[str]:
         try:
             for root, _, files in os.walk(log_dir):
                 for file_name in files:
-                    if file_name.endswith((".log", ".txt")):
+                    lower_name = file_name.lower()
+                    is_log_file = lower_name.endswith((".log", ".txt")) or (
+                        ".log." in lower_name
+                        and not lower_name.endswith((".gz", ".zip", ".7z", ".bz2", ".xz"))
+                    )
+                    if is_log_file:
                         file_path = os.path.join(root, file_name)
                         try:
                             with open(file_path, "r", encoding="utf-8", errors="ignore") as lf:
